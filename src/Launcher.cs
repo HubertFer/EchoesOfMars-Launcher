@@ -409,7 +409,7 @@ namespace EchoesOfMarsLauncher
             _principal.SetBounds(694, 404, 218, 66); _principal.Fonte = new Font(Recursos.OrbitronForte, 16f, FontStyle.Regular, GraphicsUnit.Point); _principal.TabIndex = 0;
             var dica = new Rotulo { Text = "Enter ou A  ·  música: M ou Y", Cor = Color.FromArgb(160, 145, 135), Alinhar = StringAlignment.Center };
             dica.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); dica.SetBounds(640, 476, 272, 20); dica.Alinhar = StringAlignment.Far;
-            _link.SetBounds(48, 508, 200, 22); _link.Fonte = new Font(Recursos.RajdhaniSemi, 11.5f, FontStyle.Regular, GraphicsUnit.Point); _link.Cor = Color.FromArgb(200, 180, 165); _link.Text = "versões e notas";
+            _link.SetBounds(48, 508, 360, 22); _link.Fonte = new Font(Recursos.RajdhaniSemi, 11.5f, FontStyle.Regular, GraphicsUnit.Point); _link.Cor = Color.FromArgb(200, 180, 165); _link.Text = "versões e notas";
             var rodape = new Rotulo { Text = "RAVELOCK STUDIOS   ·   launcher " + Config.VersaoLauncher.ToString(3), Cor = Color.FromArgb(140, 128, 118), Alinhar = StringAlignment.Far };
             rodape.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); rodape.SetBounds(560, 506, 352, 20);
             _selo.SetBounds(18, 8, 400, 22); _selo.Fonte = new Font(Recursos.Orbitron, 9f, FontStyle.Regular, GraphicsUnit.Point); _selo.Cor = Color.FromArgb(255, 170, 110);
