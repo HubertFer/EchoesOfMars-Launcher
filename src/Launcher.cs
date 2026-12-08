@@ -121,7 +121,7 @@ namespace EchoesOfMarsLauncher
         [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")] static extern int Get14(int i, out Estado e);
         [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")] static extern int Get91(int i, out Estado e);
         static bool _usar91, _semXInput;
-        public const ushort A = 0x1000, B = 0x2000;
+        public const ushort A = 0x1000, B = 0x2000, Y = 0x8000;
 
         public static ushort Botoes()
         {
@@ -244,7 +244,7 @@ namespace EchoesOfMarsLauncher
             var g = e.Graphics;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             var f = Fonte ?? Font;
-            using (var fmt = new StringFormat { Alignment = Alinhar, Trimming = StringTrimming.EllipsisWord })
+            using (var fmt = new StringFormat(Height < 30 ? StringFormatFlags.NoWrap : 0) { Alignment = Alinhar, Trimming = StringTrimming.EllipsisWord })
             using (var sombra = new SolidBrush(Color.FromArgb(170, 0, 0, 0)))
             using (var b = new SolidBrush(Link && _sobre ? Color.FromArgb(255, 160, 90) : Cor))
             using (var fu = Link && _sobre ? new Font(f, f.Style | FontStyle.Underline) : null)
@@ -328,13 +328,22 @@ namespace EchoesOfMarsLauncher
             {
                 using (var b = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) g.FillRectangle(b, r);
             }
-            using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var fmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             using (var sombra = new SolidBrush(Color.FromArgb(160, 0, 0, 0)))
             using (var b = new SolidBrush(Enabled ? Color.White : Color.FromArgb(150, 160, 150, 140)))
             {
                 var rt = new RectangleF(0, 0, Width, Height);
-                if (!Icone) { var rs = rt; rs.Offset(1.5f, 1.5f); g.DrawString(Text, Fonte ?? Font, sombra, rs, fmt); }
-                g.DrawString(Text, Fonte ?? Font, b, rt, fmt);
+                // palavra comprida (ATUALIZAR, INSTALAR): a letra diminui até caber numa linha só
+                var f = Fonte ?? Font;
+                Font menor = null;
+                float tam = f.Size;
+                while (!Icone && tam > 8f && g.MeasureString(Text ?? "", menor ?? f).Width > Width - 24)
+                {
+                    tam -= 0.5f; menor?.Dispose(); menor = new Font(f.FontFamily, tam, f.Style, f.Unit);
+                }
+                if (!Icone) { var rs = rt; rs.Offset(1.5f, 1.5f); g.DrawString(Text, menor ?? f, sombra, rs, fmt); }
+                g.DrawString(Text, menor ?? f, b, rt, fmt);
+                menor?.Dispose();
             }
         }
         protected override bool IsInputKey(Keys k) => k == Keys.Enter || base.IsInputKey(k);
@@ -351,6 +360,7 @@ namespace EchoesOfMarsLauncher
         readonly Botao _sair = new Botao { Icone = true, Primario = false };
         readonly Botao _minimizar = new Botao { Icone = true, Primario = false };
         readonly Botao _som = new Botao { Icone = true, Primario = false };
+        readonly Rotulo _somTexto = new Rotulo { Link = true };   // 08/12 (usuário: "tem que ter a opção de deixar mudo")
         readonly Rotulo _link = new Rotulo { Link = true };
         readonly Rotulo _selo = new Rotulo { Text = "TECHNICAL PREVIEW" };
         readonly Timer _timerCamera = new Timer { Interval = 50 };
@@ -397,8 +407,8 @@ namespace EchoesOfMarsLauncher
             _detalhe.SetBounds(48, 430, 610, 58); _detalhe.Fonte = new Font(Recursos.RajdhaniSemi, 13f, FontStyle.Regular, GraphicsUnit.Point); _detalhe.Cor = Color.FromArgb(214, 196, 184);
             _barra.SetBounds(48, 492, 610, 5); _barra.Visible = false;
             _principal.SetBounds(694, 404, 218, 66); _principal.Fonte = new Font(Recursos.OrbitronForte, 16f, FontStyle.Regular, GraphicsUnit.Point); _principal.TabIndex = 0;
-            var dica = new Rotulo { Text = "Enter  ·  A no controle", Cor = Color.FromArgb(160, 145, 135), Alinhar = StringAlignment.Center };
-            dica.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); dica.SetBounds(694, 476, 218, 20);
+            var dica = new Rotulo { Text = "Enter ou A  ·  música: M ou Y", Cor = Color.FromArgb(160, 145, 135), Alinhar = StringAlignment.Center };
+            dica.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); dica.SetBounds(640, 476, 272, 20); dica.Alinhar = StringAlignment.Far;
             _link.SetBounds(48, 508, 200, 22); _link.Fonte = new Font(Recursos.RajdhaniSemi, 11.5f, FontStyle.Regular, GraphicsUnit.Point); _link.Cor = Color.FromArgb(200, 180, 165); _link.Text = "versões e notas";
             var rodape = new Rotulo { Text = "RAVELOCK STUDIOS   ·   launcher " + Config.VersaoLauncher.ToString(3), Cor = Color.FromArgb(140, 128, 118), Alinhar = StringAlignment.Far };
             rodape.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); rodape.SetBounds(560, 506, 352, 20);
@@ -406,12 +416,16 @@ namespace EchoesOfMarsLauncher
             _sair.SetBounds(912, 0, 48, 34); _sair.Text = "\uE8BB"; _sair.Fonte = new Font(mdl2, 10f); _sair.TabStop = false;
             _minimizar.SetBounds(864, 0, 48, 34); _minimizar.Text = "\uE921"; _minimizar.Fonte = new Font(mdl2, 10f); _minimizar.TabStop = false;
             _som.SetBounds(816, 0, 48, 34); _som.Fonte = new Font(mdl2, 11f); _som.TabStop = false;
-            Controls.AddRange(new Control[] { _estado, _detalhe, _barra, _principal, dica, _link, rodape, _selo, _sair, _minimizar, _som });
+            _somTexto.SetBounds(476, 8, 338, 22); _somTexto.Fonte = new Font(Recursos.RajdhaniSemi, 11.5f, FontStyle.Regular, GraphicsUnit.Point);
+            _somTexto.Alinhar = StringAlignment.Far; _somTexto.Cor = Color.FromArgb(225, 210, 198);
+            Controls.AddRange(new Control[] { _estado, _detalhe, _barra, _principal, dica, _link, rodape, _selo, _sair, _minimizar, _som, _somTexto });
 
             _principal.Click += async (s, e) => await Principal();
             _sair.Click += (s, e) => Close();
             _minimizar.Click += (s, e) => WindowState = FormWindowState.Minimized;
             _som.Click += (s, e) => AlternarSom();
+            _somTexto.Click += (s, e) => AlternarSom();
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.M) { AlternarSom(); e.Handled = true; e.SuppressKeyPress = true; } }; // letras não passam pelo ProcessDialogKey
             _link.Click += (s, e) => Abrir(Config.PaginaReleases);
             AtualizarIconeSom();
             _timerControle.Tick += (s, e) => LerControle();
@@ -437,7 +451,7 @@ namespace EchoesOfMarsLauncher
                     _timerControle.Start();
                     _timerCamera.Start();
                     Musica.Tocar();
-                    Volume(Preferencia.Mudo ? 0 : VolumeMusica);
+                    Volume(VolumeAgora());
                 }
                 await Verificar();
                 if (Environment.GetCommandLineArgs().Contains("--continuar") && (_acao == Acao.Atualizar || _acao == Acao.Instalar)) { await Atualizar(); return; }
@@ -471,10 +485,17 @@ namespace EchoesOfMarsLauncher
         void AlternarSom()
         {
             Preferencia.Mudo = !Preferencia.Mudo;
-            Volume(Preferencia.Mudo ? 0 : VolumeMusica);
+            Volume(VolumeAgora());
             AtualizarIconeSom();
         }
-        void AtualizarIconeSom() => _som.Text = Preferencia.Mudo ? "\uE74F" : "\uE767";
+        void AtualizarIconeSom()
+        {
+            _som.Text = Preferencia.Mudo ? "\uE74F" : "\uE767";
+            _somTexto.Text = Preferencia.Mudo ? "MÚSICA DESLIGADA  (M)" : "MÚSICA LIGADA  (M)";
+        }
+
+        /// <summary>Volume certo agora: mudo, ou baixando/instalando (a música some sozinha), ou o normal.</summary>
+        int VolumeAgora() => Preferencia.Mudo || _ocupado ? 0 : VolumeMusica;
 
         Bitmap _capaGrande, _sombras; // feitos uma vez: a capa 6 % maior (para deslizar) e as sombras por cima
 
@@ -542,6 +563,7 @@ namespace EchoesOfMarsLauncher
             if (!ContainsFocus) return; // só a janela da frente responde ao controle
             if ((novos & Controle.A) != 0 && _principal.Enabled) _principal.PerformClick();
             else if ((novos & Controle.B) != 0) Close();
+            else if ((novos & Controle.Y) != 0) AlternarSom();
         }
 
         void Mostrar(string estado, string detalhe, Acao acao, string botao)
@@ -684,6 +706,7 @@ namespace EchoesOfMarsLauncher
             catch (Exception ex) { Mostrar("Não deu para criar a pasta de download", Curto(ex), Acao.Tentar, "VERIFICAR"); return; }
 
             _ocupado = true;
+            Volume(VolumeAgora()); // baixando 5 GB: a música some devagar e só volta no fim
             _principal.Enabled = false;
             _sair.Enabled = false;
             _barra.Visible = true;
@@ -738,18 +761,19 @@ namespace EchoesOfMarsLauncher
                 _ocupado = false;
                 _barra.Visible = false;
                 _sair.Enabled = true;
+                Volume(VolumeAgora());
                 Version.TryParse(_manif.Versao ?? "", out var ultima);
                 if (ultima != null && _inst.Versao < ultima) { await Verificar(); if (_acao == Acao.Atualizar) await Atualizar(); return; } // completo antigo + patch: segue direto
                 Mostrar("Atualizado para " + _inst.Versao, _manif.Notas ?? "", Acao.Jogar, "JOGAR");
             }
             catch (System.ComponentModel.Win32Exception) // permissão negada no UAC
             {
-                _ocupado = false; _barra.Visible = false; _sair.Enabled = true;
+                _ocupado = false; _barra.Visible = false; _sair.Enabled = true; Volume(VolumeAgora());
                 Mostrar("A instalação precisa da permissão do Windows", "Os arquivos já baixados ficam guardados; é só tentar de novo.", Acao.Atualizar, "TENTAR DE NOVO");
             }
             catch (Exception ex)
             {
-                _ocupado = false; _barra.Visible = false; _sair.Enabled = true;
+                _ocupado = false; _barra.Visible = false; _sair.Enabled = true; Volume(VolumeAgora());
                 Mostrar("A atualização não terminou", Curto(ex) + " Os arquivos baixados ficam guardados.", _inst.Existe ? Acao.Atualizar : Acao.Instalar, "TENTAR DE NOVO");
             }
         }
