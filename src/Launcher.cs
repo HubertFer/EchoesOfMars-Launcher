@@ -85,23 +85,26 @@ namespace EchoesOfMarsLauncher
     {
         public string Pasta;
         public Version Versao;
+        public bool PorMaquina; // instalada com administrador (C:\Games, antes de 08/12); a nova é só do usuário
         public string Exe => Pasta == null ? null : Path.Combine(Pasta, "EchoesOfMars.exe");
         public bool Existe => Pasta != null && File.Exists(Exe);
 
         public static Instalacao Ler()
         {
             var r = new Instalacao();
-            foreach (var vista in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            // 08/12: primeiro a instalação do usuário (sem administrador), depois a antiga para o computador inteiro
+            foreach (var (colmeia, vista) in new[] { (RegistryHive.CurrentUser, RegistryView.Default), (RegistryHive.LocalMachine, RegistryView.Registry64), (RegistryHive.LocalMachine, RegistryView.Registry32) })
             {
                 try
                 {
-                    using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, vista))
+                    using (var baseKey = RegistryKey.OpenBaseKey(colmeia, vista))
                     using (var k = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + Config.AppId))
                     {
                         if (k == null) continue;
                         r.Pasta = (k.GetValue("InstallLocation") as string)?.TrimEnd('\\');
                         Version.TryParse(k.GetValue("DisplayVersion") as string ?? "", out r.Versao);
-                        if (r.Pasta != null) return r;
+                        r.PorMaquina = colmeia == RegistryHive.LocalMachine;
+                        if (r.Pasta != null && File.Exists(Path.Combine(r.Pasta, "EchoesOfMars.exe"))) return r;
                     }
                 }
                 catch { }
@@ -139,22 +142,226 @@ namespace EchoesOfMarsLauncher
         }
     }
 
+    // ---------- visual (08/12, usuário: "poderia fazer bem mais legal, com musiquinha... imagem") ----------
+    // A capa do menu do jogo ao fundo, as fontes do jogo (Orbitron e Rajdhani, OFL), a música do título com mudo, botões
+    // desenhados no estilo do menu. Tudo embutido no .exe (Recursos/).
+    static class Recursos
+    {
+        public static Stream Abrir(string nome) => typeof(Recursos).Assembly.GetManifestResourceStream("EOM." + nome);
+        static readonly System.Drawing.Text.PrivateFontCollection _fontes = new System.Drawing.Text.PrivateFontCollection();
+        public static FontFamily Orbitron, OrbitronForte, Rajdhani, RajdhaniSemi;
+        static Recursos()
+        {
+            foreach (var n in new[] { "Orbitron.ttf", "Rajdhani-Bold.ttf", "Rajdhani-SemiBold.ttf" })
+            {
+                try
+                {
+                    using (var s = Abrir(n))
+                    {
+                        var bytes = new byte[s.Length];
+                        s.Read(bytes, 0, bytes.Length);
+                        var p = Marshal.AllocCoTaskMem(bytes.Length); // fica alocado: a coleção usa a memória enquanto o programa roda
+                        Marshal.Copy(bytes, 0, p, bytes.Length);
+                        _fontes.AddMemoryFont(p, bytes.Length);
+                    }
+                }
+                catch { }
+            }
+            // pelo nome exato: o Orbitron é variável e traz "Orbitron SemiBold", "Orbitron Black"...
+            FontFamily Achar(string nome, string reserva) => _fontes.Families.FirstOrDefault(f => string.Equals(f.Name, nome, StringComparison.OrdinalIgnoreCase)) ?? new FontFamily(reserva);
+            Orbitron = Achar("Orbitron Medium", "Segoe UI");
+            OrbitronForte = Achar("Orbitron ExtraBold", "Segoe UI");
+            Rajdhani = Achar("Rajdhani", "Segoe UI");
+            RajdhaniSemi = Achar("Rajdhani SemiBold", "Segoe UI");
+        }
+        public static string Familias() => string.Join(", ", _fontes.Families.Select(f => f.Name)) + " | semi=" + RajdhaniSemi?.Name + " raj=" + Rajdhani?.Name;
+        public static Image Capa()
+        {
+            try { using (var s = Abrir("capa.jpg")) return new Bitmap(Image.FromStream(s)); } catch { return null; }
+        }
+    }
+
+    static class Musica
+    {
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int mciSendString(string comando, StringBuilder ret, int tam, IntPtr janela);
+        static bool _aberta;
+        public static int Volume; // 0..1000
+        public static void Tocar()
+        {
+            try
+            {
+                string pasta = Path.Combine(Path.GetTempPath(), "EchoesOfMarsLauncher");
+                Directory.CreateDirectory(pasta);
+                string arq = Path.Combine(pasta, "musica.mp3");
+                using (var s = Recursos.Abrir("musica.mp3"))
+                {
+                    if (!File.Exists(arq) || new FileInfo(arq).Length != s.Length)
+                        using (var f = File.Create(arq)) s.CopyTo(f);
+                }
+                mciSendString("close eom", null, 0, IntPtr.Zero);
+                if (mciSendString("open \"" + arq + "\" type mpegvideo alias eom", null, 0, IntPtr.Zero) != 0) return;
+                _aberta = true;
+                Ajustar(0);
+                mciSendString("play eom repeat", null, 0, IntPtr.Zero);
+            }
+            catch { }
+        }
+        public static void Ajustar(int v)
+        {
+            Volume = Math.Max(0, Math.Min(1000, v));
+            if (_aberta) mciSendString("setaudio eom volume to " + Volume, null, 0, IntPtr.Zero);
+        }
+        public static void Parar() { if (_aberta) { mciSendString("close eom", null, 0, IntPtr.Zero); _aberta = false; } }
+    }
+
+    static class Preferencia
+    {
+        const string Chave = @"Software\Ravelock\EchoesOfMarsLauncher";
+        public static bool Mudo
+        {
+            get { try { using (var k = Registry.CurrentUser.OpenSubKey(Chave)) return (k?.GetValue("Mudo") as int? ?? 0) == 1; } catch { return false; } }
+            set { try { using (var k = Registry.CurrentUser.CreateSubKey(Chave)) k.SetValue("Mudo", value ? 1 : 0, RegistryValueKind.DWord); } catch { } }
+        }
+    }
+
+    /// <summary>Texto desenhado por cima da capa (fonte do jogo, sombra).</summary>
+    class Rotulo : Control
+    {
+        public Font Fonte; public Color Cor = Color.White; public bool Link; public StringAlignment Alinhar = StringAlignment.Near;
+        bool _sobre;
+        public Color LinkColor { get => Cor; set { Cor = value; Invalidate(); } }
+        public Rotulo()
+        {
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.Transparent;
+            TabStop = false;
+        }
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e) { _sobre = true; if (Link) { Cursor = Cursors.Hand; Invalidate(); } base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _sobre = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            var f = Fonte ?? Font;
+            using (var fmt = new StringFormat { Alignment = Alinhar, Trimming = StringTrimming.EllipsisWord })
+            using (var sombra = new SolidBrush(Color.FromArgb(170, 0, 0, 0)))
+            using (var b = new SolidBrush(Link && _sobre ? Color.FromArgb(255, 160, 90) : Cor))
+            using (var fu = Link && _sobre ? new Font(f, f.Style | FontStyle.Underline) : null)
+            {
+                var r = new RectangleF(0, 0, Width, Height);
+                var r2 = r; r2.Offset(1.5f, 1.5f);
+                g.DrawString(Text, fu ?? f, sombra, r2, fmt);
+                g.DrawString(Text, fu ?? f, b, r, fmt);
+            }
+        }
+    }
+
+    /// <summary>Barra de progresso laranja (contínua ou "andando").</summary>
+    class Barra : Control
+    {
+        int _valor; public int Maximum = 1000; ProgressBarStyle _estilo = ProgressBarStyle.Continuous;
+        readonly Timer _anim = new Timer { Interval = 30 }; float _fase;
+        public int Value { get => _valor; set { _valor = Math.Max(0, Math.Min(Maximum, value)); Invalidate(); } }
+        public ProgressBarStyle Style { get => _estilo; set { _estilo = value; _anim.Enabled = value == ProgressBarStyle.Marquee; Invalidate(); } }
+        public Barra()
+        {
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            BackColor = Color.Transparent;
+            _anim.Tick += (s, e) => { _fase = (_fase + 0.012f) % 1.3f; Invalidate(); };
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            using (var fundo = new SolidBrush(Color.FromArgb(150, 40, 26, 20))) g.FillRectangle(fundo, ClientRectangle);
+            RectangleF cheio = _estilo == ProgressBarStyle.Marquee
+                ? new RectangleF((_fase - 0.3f) * Width, 0, Width * 0.3f, Height)
+                : new RectangleF(0, 0, Width * (_valor / (float)Math.Max(1, Maximum)), Height);
+            if (cheio.Width <= 0) return;
+            using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(new RectangleF(0, 0, Width, Height), Color.FromArgb(255, 90, 20), Color.FromArgb(255, 170, 70), 0f))
+                g.FillRectangle(b, cheio);
+        }
+    }
+
+    /// <summary>Botão no estilo do menu do jogo: moldura laranja, acende com o mouse ou o foco.</summary>
+    class Botao : Control
+    {
+        public Font Fonte; public bool Primario = true; public bool Icone;
+        bool _sobre, _apertado;
+        public Botao()
+        {
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+        public void PerformClick() { if (Enabled && Visible) OnClick(EventArgs.Empty); }
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e) { _sobre = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _sobre = false; _apertado = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { _apertado = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _apertado = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            var r = new Rectangle(1, 1, Width - 3, Height - 3);
+            bool aceso = Enabled && (_sobre || (Primario && Focused));
+            if (!Icone)
+            {
+                Color c1 = !Enabled ? Color.FromArgb(150, 40, 34, 30) : aceso ? Color.FromArgb(235, 255, 110, 30) : Color.FromArgb(200, 120, 44, 12);
+                Color c2 = !Enabled ? Color.FromArgb(150, 30, 26, 24) : aceso ? Color.FromArgb(235, 200, 70, 15) : Color.FromArgb(200, 70, 24, 8);
+                if (_apertado) { var t = c1; c1 = c2; c2 = t; }
+                using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(r, c1, c2, 90f)) g.FillRectangle(b, r);
+                using (var p = new Pen(Enabled ? Color.FromArgb(255, 255, 160, 90) : Color.FromArgb(120, 120, 110, 100), aceso ? 2.5f : 1.5f)) g.DrawRectangle(p, r);
+                // cantos cortados do HUD do jogo
+                using (var p = new Pen(Color.FromArgb(Enabled ? 255 : 120, 255, 210, 160), 3f))
+                {
+                    g.DrawLine(p, r.Left, r.Top + 10, r.Left, r.Top); g.DrawLine(p, r.Left, r.Top, r.Left + 10, r.Top);
+                    g.DrawLine(p, r.Right, r.Bottom - 10, r.Right, r.Bottom); g.DrawLine(p, r.Right, r.Bottom, r.Right - 10, r.Bottom);
+                }
+            }
+            else if (_sobre)
+            {
+                using (var b = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) g.FillRectangle(b, r);
+            }
+            using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var sombra = new SolidBrush(Color.FromArgb(160, 0, 0, 0)))
+            using (var b = new SolidBrush(Enabled ? Color.White : Color.FromArgb(150, 160, 150, 140)))
+            {
+                var rt = new RectangleF(0, 0, Width, Height);
+                if (!Icone) { var rs = rt; rs.Offset(1.5f, 1.5f); g.DrawString(Text, Fonte ?? Font, sombra, rs, fmt); }
+                g.DrawString(Text, Fonte ?? Font, b, rt, fmt);
+            }
+        }
+        protected override bool IsInputKey(Keys k) => k == Keys.Enter || base.IsInputKey(k);
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { PerformClick(); e.Handled = true; } base.OnKeyDown(e); }
+    }
+
     // ---------- janela ----------
     class Janela : Form
     {
-        static readonly Color Fundo = Color.FromArgb(14, 10, 9);
-        static readonly Color Laranja = Color.FromArgb(255, 122, 40);
-        static readonly Color Texto = Color.FromArgb(240, 228, 216);
-        static readonly Color Apagado = Color.FromArgb(150, 135, 122);
-
-        readonly Label _estado = new Label();
-        readonly Label _detalhe = new Label();
-        readonly ProgressBar _barra = new ProgressBar();
-        readonly Button _principal = new Button();
-        readonly Button _sair = new Button();
-        readonly LinkLabel _link = new LinkLabel();
+        readonly Rotulo _estado = new Rotulo();
+        readonly Rotulo _detalhe = new Rotulo();
+        readonly Barra _barra = new Barra();
+        readonly Botao _principal = new Botao();
+        readonly Botao _sair = new Botao { Icone = true, Primario = false };
+        readonly Botao _minimizar = new Botao { Icone = true, Primario = false };
+        readonly Botao _som = new Botao { Icone = true, Primario = false };
+        readonly Rotulo _link = new Rotulo { Link = true };
+        readonly Rotulo _selo = new Rotulo { Text = "TECHNICAL PREVIEW" };
+        readonly Timer _timerCamera = new Timer { Interval = 50 };
+        Bitmap _quadro;           // capa + sombras do quadro atual (as letras e os botões desenham por cima dele)
+        readonly Stopwatch _relogio = Stopwatch.StartNew();
         readonly Timer _timerControle = new Timer { Interval = 50 };
+        readonly Timer _timerVolume = new Timer { Interval = 40 };
+        readonly Image _capa = Recursos.Capa();
         ushort _botoesAntes;
+        int _volumeAlvo;
+        bool _fechando;
 
         Instalacao _inst;
         Manifesto _manif;
@@ -165,6 +372,10 @@ namespace EchoesOfMarsLauncher
         bool _ocupado;
 
         readonly string _arquivoTeste;
+        const int VolumeMusica = 420;
+
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, int w, int l);
 
         public Janela(string arquivoTeste = null)
         {
@@ -172,57 +383,155 @@ namespace EchoesOfMarsLauncher
             if (_arquivoTeste != null) { Opacity = 0; ShowInTaskbar = false; }
             Text = "Echoes of Mars";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
+            FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Fundo;
-            ClientSize = new Size(620, 340);
+            BackColor = Color.FromArgb(14, 8, 6);
             AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            ClientSize = new Size(960, 540);
+            DoubleBuffered = true;
             KeyPreview = true;
 
-            var titulo = new Label { Text = "ECHOES OF MARS", ForeColor = Laranja, Font = new Font("Segoe UI", 28f, FontStyle.Bold), AutoSize = true, Location = new Point(34, 28), BackColor = Color.Transparent };
-            var sub = new Label { Text = "TECHNICAL PREVIEW · RAVELOCK STUDIOS", ForeColor = Apagado, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), AutoSize = true, Location = new Point(38, 82) };
-            _estado.SetBounds(36, 128, 550, 30); _estado.ForeColor = Texto; _estado.Font = new Font("Segoe UI", 13f, FontStyle.Bold);
-            _detalhe.SetBounds(36, 160, 550, 46); _detalhe.ForeColor = Apagado; _detalhe.Font = new Font("Segoe UI", 9.5f);
-            _barra.SetBounds(36, 212, 548, 10); _barra.Visible = false;
-            _principal.SetBounds(36, 248, 240, 52); _principal.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
-            Estilo(_principal, true);
-            _sair.SetBounds(290, 248, 120, 52); _sair.Font = new Font("Segoe UI", 10f, FontStyle.Bold); _sair.Text = "SAIR";
-            Estilo(_sair, false);
-            _link.SetBounds(426, 266, 170, 20); _link.Text = "versões e notas"; _link.LinkColor = Apagado; _link.ActiveLinkColor = Laranja; _link.Font = new Font("Segoe UI", 9f);
-            var rodape = new Label { Text = "controle: A confirma · B sai", ForeColor = Color.FromArgb(95, 85, 78), Font = new Font("Segoe UI", 8f), AutoSize = true, Location = new Point(38, 312) };
-            var versaoL = new Label { Text = "launcher " + Config.VersaoLauncher.ToString(3), ForeColor = Color.FromArgb(95, 85, 78), Font = new Font("Segoe UI", 8f), AutoSize = true, Location = new Point(508, 312) };
-            Controls.AddRange(new Control[] { titulo, sub, _estado, _detalhe, _barra, _principal, _sair, _link, rodape, versaoL });
+            var mdl2 = new FontFamily("Segoe MDL2 Assets");
+            _estado.SetBounds(46, 398, 610, 30); _estado.Fonte = new Font(Recursos.Orbitron, 13f, FontStyle.Regular, GraphicsUnit.Point); _estado.Cor = Color.FromArgb(255, 238, 226);
+            _detalhe.SetBounds(48, 430, 610, 58); _detalhe.Fonte = new Font(Recursos.RajdhaniSemi, 13f, FontStyle.Regular, GraphicsUnit.Point); _detalhe.Cor = Color.FromArgb(214, 196, 184);
+            _barra.SetBounds(48, 492, 610, 5); _barra.Visible = false;
+            _principal.SetBounds(694, 404, 218, 66); _principal.Fonte = new Font(Recursos.OrbitronForte, 16f, FontStyle.Regular, GraphicsUnit.Point); _principal.TabIndex = 0;
+            var dica = new Rotulo { Text = "Enter  ·  A no controle", Cor = Color.FromArgb(160, 145, 135), Alinhar = StringAlignment.Center };
+            dica.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); dica.SetBounds(694, 476, 218, 20);
+            _link.SetBounds(48, 508, 200, 22); _link.Fonte = new Font(Recursos.RajdhaniSemi, 11.5f, FontStyle.Regular, GraphicsUnit.Point); _link.Cor = Color.FromArgb(200, 180, 165); _link.Text = "versões e notas";
+            var rodape = new Rotulo { Text = "RAVELOCK STUDIOS   ·   launcher " + Config.VersaoLauncher.ToString(3), Cor = Color.FromArgb(140, 128, 118), Alinhar = StringAlignment.Far };
+            rodape.Fonte = new Font(Recursos.RajdhaniSemi, 10.5f, FontStyle.Regular, GraphicsUnit.Point); rodape.SetBounds(560, 506, 352, 20);
+            _selo.SetBounds(18, 8, 400, 22); _selo.Fonte = new Font(Recursos.Orbitron, 9f, FontStyle.Regular, GraphicsUnit.Point); _selo.Cor = Color.FromArgb(255, 170, 110);
+            _sair.SetBounds(912, 0, 48, 34); _sair.Text = "\uE8BB"; _sair.Fonte = new Font(mdl2, 10f); _sair.TabStop = false;
+            _minimizar.SetBounds(864, 0, 48, 34); _minimizar.Text = "\uE921"; _minimizar.Fonte = new Font(mdl2, 10f); _minimizar.TabStop = false;
+            _som.SetBounds(816, 0, 48, 34); _som.Fonte = new Font(mdl2, 11f); _som.TabStop = false;
+            Controls.AddRange(new Control[] { _estado, _detalhe, _barra, _principal, dica, _link, rodape, _selo, _sair, _minimizar, _som });
 
             _principal.Click += async (s, e) => await Principal();
             _sair.Click += (s, e) => Close();
-            _link.LinkClicked += (s, e) => Abrir(Config.PaginaReleases);
-            AcceptButton = _principal;
-            CancelButton = _sair;
+            _minimizar.Click += (s, e) => WindowState = FormWindowState.Minimized;
+            _som.Click += (s, e) => AlternarSom();
+            _link.Click += (s, e) => Abrir(Config.PaginaReleases);
+            AtualizarIconeSom();
             _timerControle.Tick += (s, e) => LerControle();
+            _timerVolume.Tick += (s, e) =>
+            {
+                int v = Musica.Volume + Math.Sign(_volumeAlvo - Musica.Volume) * 12;
+                if (Math.Abs(_volumeAlvo - Musica.Volume) <= 12) v = _volumeAlvo;
+                Musica.Ajustar(v);
+                if (v == _volumeAlvo) _timerVolume.Stop();
+            };
+            _timerCamera.Tick += (s, e) =>
+            {
+                int ax = _quadroX, ay = _quadroY;
+                MontarQuadro();
+                if (_quadroX != ax || _quadroY != ay) Invalidate(true);          // a capa andou um pixel: tudo
+                else Invalidate(new Rectangle(44, 386, 90, 8), false);           // só o filete que pulsa
+            };
+            MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0); } }; // arrastar pela imagem
             Shown += async (s, e) =>
             {
-                if (_arquivoTeste == null) _timerControle.Start();
+                if (_arquivoTeste == null)
+                {
+                    _timerControle.Start();
+                    _timerCamera.Start();
+                    Musica.Tocar();
+                    Volume(Preferencia.Mudo ? 0 : VolumeMusica);
+                }
                 await Verificar();
+                if (Environment.GetCommandLineArgs().Contains("--continuar") && (_acao == Acao.Atualizar || _acao == Acao.Instalar)) { await Atualizar(); return; }
                 if (_arquivoTeste != null)
                 {
+                    if (_arquivoTeste.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) // foto da janela (conferir o visual)
+                    {
+                        using (var bmp = new Bitmap(ClientSize.Width, ClientSize.Height))
+                        {
+                            DrawToBitmap(bmp, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+                            bmp.Save(_arquivoTeste, System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        Close();
+                        return;
+                    }
                     var n = Environment.NewLine;
                     File.WriteAllText(_arquivoTeste, "acao=" + _acao + n + "estado=" + _estado.Text + n + "detalhe=" + _detalhe.Text + n + "botao=" + _principal.Text + n +
-                        "instalado=" + (_inst?.Versao?.ToString() ?? "-") + " em " + (_inst?.Pasta ?? "-") + n + "launcher=" + Config.VersaoLauncher + n + "link=" + _link.Text + n, Encoding.UTF8);
+                        "instalado=" + (_inst?.Versao?.ToString() ?? "-") + " em " + (_inst?.Pasta ?? "-") + n + "launcher=" + Config.VersaoLauncher + n + "link=" + _link.Text + n + "fontes=" + Recursos.Familias() + n, Encoding.UTF8);
                     Close();
                 }
             };
-            FormClosing += (s, e) => { if (_ocupado && MessageBox.Show(this, "A atualização ainda está em andamento. Sair mesmo assim?", "Echoes of Mars", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) e.Cancel = true; };
+            FormClosing += (s, e) =>
+            {
+                if (_ocupado && MessageBox.Show(this, "A atualização ainda está em andamento. Sair mesmo assim?", "Echoes of Mars", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { e.Cancel = true; return; }
+                Musica.Parar();
+            };
         }
 
-        static void Estilo(Button b, bool primario)
+        void Volume(int alvo) { _volumeAlvo = alvo; _timerVolume.Start(); }
+
+        void AlternarSom()
         {
-            b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderColor = primario ? Laranja : Color.FromArgb(90, 80, 72);
-            b.FlatAppearance.BorderSize = 2;
-            b.BackColor = primario ? Color.FromArgb(60, 28, 12) : Color.FromArgb(28, 22, 20);
-            b.ForeColor = primario ? Color.White : Texto;
-            b.Cursor = Cursors.Hand;
+            Preferencia.Mudo = !Preferencia.Mudo;
+            Volume(Preferencia.Mudo ? 0 : VolumeMusica);
+            AtualizarIconeSom();
+        }
+        void AtualizarIconeSom() => _som.Text = Preferencia.Mudo ? "\uE74F" : "\uE767";
+
+        Bitmap _capaGrande, _sombras; // feitos uma vez: a capa 6 % maior (para deslizar) e as sombras por cima
+
+        void PrepararCamadas(int w, int h)
+        {
+            _capaGrande?.Dispose(); _sombras?.Dispose();
+            int cw = (int)(w * 1.06f), ch = (int)(h * 1.06f);
+            _capaGrande = new Bitmap(cw, ch, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(_capaGrande))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                if (_capa != null) g.DrawImage(_capa, 0, 0, cw, ch); else using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, 0, 0, cw, ch);
+            }
+            _sombras = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(_sombras))
+            {
+                // faixa escura embaixo (o texto lê sobre a areia); começa 2 px antes para não marcar uma linha
+                int y0 = (int)(h * 0.56f);
+                using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, y0 - 2, w, h - y0 + 4), Color.FromArgb(0, 10, 5, 3), Color.FromArgb(240, 10, 5, 3), 90f))
+                { b.WrapMode = System.Drawing.Drawing2D.WrapMode.TileFlipXY; g.FillRectangle(b, 0, y0 - 2, w, h - y0 + 2); }
+                int hc = (int)(h * 0.1f);
+                using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, -1, w, hc + 2), Color.FromArgb(150, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 90f))
+                { b.WrapMode = System.Drawing.Drawing2D.WrapMode.TileFlipXY; g.FillRectangle(b, 0, 0, w, hc); }
+                using (var pn = new Pen(Color.FromArgb(110, 255, 140, 60), 1f)) g.DrawRectangle(pn, 0, 0, w - 1, h - 1);
+            }
+        }
+
+        /// <summary>Monta o quadro: a capa desliza bem devagar (câmera), as sombras por cima e o filete que pulsa.</summary>
+        void MontarQuadro()
+        {
+            int w = ClientSize.Width, h = ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+            if (_quadro == null || _quadro.Width != w || _quadro.Height != h)
+            {
+                _quadro?.Dispose(); _quadro = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                PrepararCamadas(w, h);
+            }
+            double t = _relogio.Elapsed.TotalSeconds;
+            int mx = (_capaGrande.Width - w) / 2, my = (_capaGrande.Height - h) / 2;
+            int x = -mx + (int)Math.Round(Math.Sin(t * 0.045) * mx * 0.9), y = -my + (int)Math.Round(Math.Cos(t * 0.06) * my * 0.8);
+            using (var g = Graphics.FromImage(_quadro))
+            {
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(_capaGrande, x, y);
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+                g.DrawImageUnscaled(_sombras, 0, 0);
+                int pulso = 150 + (int)(80 * Math.Sin(t * 1.6));
+                using (var pn = new Pen(Color.FromArgb(pulso, 255, 110, 30), 2f)) g.DrawLine(pn, 48, 390, 128, 390);
+            }
+            _quadroX = x; _quadroY = y;
+        }
+        int _quadroX = int.MinValue, _quadroY;
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (_quadro == null || _quadro.Width != ClientSize.Width) MontarQuadro();
+            if (_quadro != null) e.Graphics.DrawImageUnscaled(_quadro, 0, 0);
         }
 
         void LerControle()
@@ -237,6 +546,7 @@ namespace EchoesOfMarsLauncher
 
         void Mostrar(string estado, string detalhe, Acao acao, string botao)
         {
+            _selo.Text = "TECHNICAL PREVIEW" + (_inst != null && _inst.Existe && _inst.Versao != null ? "  ·  " + _inst.Versao : "");
             _estado.Text = estado;
             _detalhe.Text = detalhe ?? "";
             _acao = acao;
@@ -279,11 +589,11 @@ namespace EchoesOfMarsLauncher
             if (Version.TryParse(_manif.Launcher ?? "", out var vl) && vl > Config.VersaoLauncher)
             {
                 _link.Text = "launcher novo disponível";
-                _link.LinkColor = Laranja;
+                _link.LinkColor = Color.FromArgb(255, 140, 60);
             }
             if (_inst.Existe && ultima != null && _inst.Versao != null && _inst.Versao >= ultima)
             {
-                Mostrar("Tudo em dia", "Versão " + _inst.Versao + ". " + (_manif.Notas ?? ""), Acao.Jogar, "JOGAR");
+                Mostrar("Pronto para jogar", "Versão " + _inst.Versao + "  ·  " + (_manif.Notas ?? ""), Acao.Jogar, "JOGAR");
                 return;
             }
             var patch = string.IsNullOrEmpty(_manif.Patch) ? null : AssetDe(_manif.Patch);
@@ -330,12 +640,31 @@ namespace EchoesOfMarsLauncher
         {
             _inst = Instalacao.Ler();
             if (!_inst.Existe) { Mostrar("Jogo não encontrado", "Instale pelo launcher.", Acao.Tentar, "VERIFICAR"); return; }
+            Musica.Parar();
             Process.Start(new ProcessStartInfo(_inst.Exe) { WorkingDirectory = _inst.Pasta, UseShellExecute = true });
             Close();
         }
 
         async Task Atualizar()
         {
+            // 08/12: o launcher instalado mora na pasta do jogo e o instalador troca ele também; antes de instalar ele se
+            // copia para a pasta temporária e a cópia continua a atualização sozinha (--continuar)
+            string eu = Application.ExecutablePath;
+            if (_inst != null && _inst.Existe && eu.StartsWith(Path.GetFullPath(_inst.Pasta).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string tmp = Path.Combine(Path.GetTempPath(), "EchoesOfMarsLauncher");
+                    Directory.CreateDirectory(tmp);
+                    string copia = Path.Combine(tmp, "EchoesOfMarsLauncher.exe");
+                    File.Copy(eu, copia, true);
+                    Musica.Parar();
+                    Process.Start(new ProcessStartInfo(copia, "--continuar") { UseShellExecute = true });
+                    Close();
+                    return;
+                }
+                catch { } // sem a cópia, segue daqui mesmo
+            }
             if (Process.GetProcessesByName("Marte").Any() || Process.GetProcessesByName("EchoesOfMars").Any())
             {
                 Mostrar("Feche o jogo antes de atualizar", "O Echoes of Mars está aberto.", Acao.Atualizar, "TENTAR DE NOVO");
@@ -388,9 +717,13 @@ namespace EchoesOfMarsLauncher
 
                 _barra.Style = ProgressBarStyle.Marquee;
                 _estado.Text = usarPatch ? "Aplicando a atualização..." : "Instalando...";
-                _detalhe.Text = "O Windows vai pedir permissão. " + (usarPatch ? "Leva menos de um minuto." : "Pode levar alguns minutos.");
-                var ps = new ProcessStartInfo(Path.Combine(pasta, arquivos[0].Nome), "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS")
-                { UseShellExecute = true, Verb = "runas", WorkingDirectory = pasta };
+                // 08/12: instala para o usuário, sem pedir permissão; só quem já tinha a instalação antiga (C:\Games, com
+                // administrador) continua nela, e aí o Windows pede permissão
+                bool admin = _inst.Existe && _inst.PorMaquina;
+                _detalhe.Text = (admin ? "O Windows vai pedir permissão. " : "") + (usarPatch ? "Leva menos de um minuto." : "Pode levar alguns minutos.");
+                var ps = new ProcessStartInfo(Path.Combine(pasta, arquivos[0].Nome), "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS " + (admin ? "/ALLUSERS" : "/CURRENTUSER"))
+                { UseShellExecute = true, WorkingDirectory = pasta };
+                if (admin) ps.Verb = "runas";
                 int codigo;
                 using (var p = Process.Start(ps))
                 {
@@ -426,6 +759,7 @@ namespace EchoesOfMarsLauncher
         protected override bool ProcessDialogKey(Keys k)
         {
             if (k == Keys.Escape && !_ocupado) { Close(); return true; }
+            if (k == Keys.Enter && _principal.Enabled) { _principal.PerformClick(); return true; }
             return base.ProcessDialogKey(k);
         }
     }

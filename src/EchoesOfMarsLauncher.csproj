@@ -7,7 +7,7 @@
     <RootNamespace>EchoesOfMarsLauncher</RootNamespace>
     <ApplicationIcon>Application.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Company>Ravelock Studios</Company>
     <Product>Echoes of Mars Launcher</Product>
     <LangVersion>latest</LangVersion>
@@ -16,6 +16,11 @@
     <NoWarn>CS0649</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Recursos\capa.jpg" LogicalName="EOM.capa.jpg" />
+    <EmbeddedResource Include="Recursos\musica.mp3" LogicalName="EOM.musica.mp3" />
+    <EmbeddedResource Include="Recursos\Orbitron.ttf" LogicalName="EOM.Orbitron.ttf" />
+    <EmbeddedResource Include="Recursos\Rajdhani-Bold.ttf" LogicalName="EOM.Rajdhani-Bold.ttf" />
+    <EmbeddedResource Include="Recursos\Rajdhani-SemiBold.ttf" LogicalName="EOM.Rajdhani-SemiBold.ttf" />
     <Reference Include="System.Runtime.Serialization" />
   </ItemGroup>
 </Project>
