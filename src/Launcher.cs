@@ -50,6 +50,8 @@ namespace EchoesOfMarsLauncher
     [DataContract] class Release
     {
         [DataMember(Name = "tag_name")] public string Tag;
+        [DataMember(Name = "draft")] public bool Rascunho;
+        [DataMember(Name = "prerelease")] public bool Previa;
         [DataMember(Name = "assets")] public Asset[] Assets;
     }
     [DataContract] class Asset
@@ -62,6 +64,7 @@ namespace EchoesOfMarsLauncher
     {
         [DataMember(Name = "versao")] public string Versao;
         [DataMember(Name = "completo")] public string[] Completo;   // instalador completo: o .exe primeiro, depois os .bin
+        [DataMember(Name = "completo_versao")] public string CompletoVersao; // versão que o completo instala (pode ser anterior; o patch vem depois)
         [DataMember(Name = "patch")] public string Patch;           // instalador do patch (vazio = não há)
         [DataMember(Name = "patch_de")] public string[] PatchDe;    // versões instaladas às quais o patch se aplica
         [DataMember(Name = "launcher")] public string Launcher;     // versão do launcher publicada com este release
@@ -155,7 +158,8 @@ namespace EchoesOfMarsLauncher
 
         Instalacao _inst;
         Manifesto _manif;
-        Release _release;
+        Release _release;      // o release mais novo com versao.json
+        Release[] _releases;   // todos: um release só de patch usa o instalador completo de um release anterior
         enum Acao { Nenhuma, Jogar, Atualizar, Instalar, Tentar }
         Acao _acao;
         bool _ocupado;
@@ -244,22 +248,24 @@ namespace EchoesOfMarsLauncher
 
         static string Mb(long bytes) => bytes >= 1L << 30 ? (bytes / (double)(1L << 30)).ToString("0.0") + " GB" : (bytes / (double)(1L << 20)).ToString("0") + " MB";
 
-        Asset AssetDe(string nome) => _release?.Assets?.FirstOrDefault(a => string.Equals(a.Nome, nome, StringComparison.OrdinalIgnoreCase));
+        Asset AssetDe(string nome) => (_releases ?? new Release[0]).Where(r => r.Assets != null).SelectMany(r => r.Assets)
+            .FirstOrDefault(a => string.Equals(a.Nome, nome, StringComparison.OrdinalIgnoreCase)); // o GitHub lista do mais novo para o mais antigo
 
         async Task Verificar()
         {
             _inst = Instalacao.Ler();
             Mostrar("Procurando atualizações...", _inst.Existe ? "Instalado: " + (_inst.Versao?.ToString() ?? "?") : "O jogo ainda não está instalado neste computador.", Acao.Nenhuma, null);
-            _manif = null; _release = null;
+            _manif = null; _release = null; _releases = null;
             try
             {
                 using (var wc = NovoCliente())
                 {
-                    var json = await wc.DownloadStringTaskAsync("https://api.github.com/repos/" + Config.Repositorio + "/releases/latest");
-                    _release = Json.Ler<Release>(json);
+                    var json = await wc.DownloadStringTaskAsync("https://api.github.com/repos/" + Config.Repositorio + "/releases?per_page=50");
+                    _releases = Json.Ler<Release[]>(json).Where(r => !r.Rascunho && !r.Previa).ToArray();
                 }
-                var m = AssetDe("versao.json");
-                if (m == null) throw new Exception("o release " + _release.Tag + " não tem versao.json");
+                _release = _releases.FirstOrDefault(r => r.Assets != null && r.Assets.Any(a => a.Nome == "versao.json"));
+                if (_release == null) throw new Exception("nenhuma versão publicada ainda");
+                var m = _release.Assets.First(a => a.Nome == "versao.json");
                 using (var wc = NovoCliente()) _manif = Json.Ler<Manifesto>(await wc.DownloadStringTaskAsync(m.Url));
             }
             catch (Exception ex)
@@ -392,13 +398,15 @@ namespace EchoesOfMarsLauncher
                     codigo = p.ExitCode;
                 }
                 _inst = Instalacao.Ler();
-                Version.TryParse(_manif.Versao, out var alvo);
+                Version.TryParse(usarPatch || string.IsNullOrEmpty(_manif.CompletoVersao) ? _manif.Versao : _manif.CompletoVersao, out var alvo);
                 if (codigo != 0 || _inst.Versao == null || (alvo != null && _inst.Versao < alvo))
                     throw new Exception("o instalador terminou com o código " + codigo + (_inst.Versao != null ? " (instalado: " + _inst.Versao + ")" : ""));
                 try { Directory.Delete(pasta, true); } catch { }
                 _ocupado = false;
                 _barra.Visible = false;
                 _sair.Enabled = true;
+                Version.TryParse(_manif.Versao ?? "", out var ultima);
+                if (ultima != null && _inst.Versao < ultima) { await Verificar(); if (_acao == Acao.Atualizar) await Atualizar(); return; } // completo antigo + patch: segue direto
                 Mostrar("Atualizado para " + _inst.Versao, _manif.Notas ?? "", Acao.Jogar, "JOGAR");
             }
             catch (System.ComponentModel.Win32Exception) // permissão negada no UAC
