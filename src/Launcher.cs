@@ -12,6 +12,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -455,6 +456,7 @@ namespace EchoesOfMarsLauncher
             MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0); } }; // arrastar pela imagem
             Shown += async (s, e) =>
             {
+                ApagarLauncherAntigo();
                 if (_arquivoTeste == null)
                 {
                     _timerControle.Start();
@@ -629,6 +631,8 @@ namespace EchoesOfMarsLauncher
             Version.TryParse(_manif.Versao ?? "", out var ultima);
             if (Version.TryParse(_manif.Launcher ?? "", out var vl) && vl > Config.VersaoLauncher)
             {
+                // 13/12: o launcher se atualiza sozinho antes de olhar o jogo; sem permissão na pasta, fica o aviso
+                if (await AtualizarLauncher(vl)) return;
                 _link.Text = "launcher novo disponível";
                 _link.LinkColor = Color.FromArgb(255, 140, 60);
             }
@@ -653,6 +657,47 @@ namespace EchoesOfMarsLauncher
             Mostrar(_inst.Existe ? "Versão " + _manif.Versao + " disponível" : "Instalar Echoes of Mars " + _manif.Versao,
                 (_inst.Existe ? "Instalado: " + _inst.Versao + " · " : "") + "download completo de " + Mb(total) + " (o progresso salvo não é apagado). " + (_manif.Notas ?? ""),
                 _inst.Existe ? Acao.Atualizar : Acao.Instalar, _inst.Existe ? "ATUALIZAR" : "INSTALAR");
+        }
+
+        /// <summary>13/12: baixa o launcher do release, troca o próprio .exe (o Windows deixa renomear o .exe em uso) e se reabre.
+        /// Não roda no modo de teste, na cópia temporária (--continuar), logo depois de se atualizar (--atualizado) nem
+        /// baixando o jogo. Confere o tamanho e a versão do arquivo baixado antes de trocar; qualquer falha desfaz a troca.</summary>
+        async Task<bool> AtualizarLauncher(Version nova)
+        {
+            var args = Environment.GetCommandLineArgs();
+            if (_arquivoTeste != null || _ocupado || args.Contains("--continuar") || args.Contains("--atualizado")) return false;
+            var a = _release?.Assets?.FirstOrDefault(x => string.Equals(x.Nome, "EchoesOfMarsLauncher.exe", StringComparison.OrdinalIgnoreCase));
+            if (a == null) return false;
+            string eu = Application.ExecutablePath, novo = eu + ".novo", antigo = eu + ".antigo";
+            try
+            {
+                Mostrar("Atualizando o launcher para " + nova.ToString(3) + "...", "Só um instante.", Acao.Nenhuma, null);
+                if (File.Exists(novo)) File.Delete(novo);
+                using (var wc = NovoCliente()) await wc.DownloadFileTaskAsync(new Uri(a.Url), novo);
+                if (a.Tamanho > 0 && new FileInfo(novo).Length != a.Tamanho) throw new Exception("download incompleto");
+                var vNovo = AssemblyName.GetAssemblyName(novo).Version; // também confirma que é um launcher de verdade
+                if (vNovo <= Config.VersaoLauncher) throw new Exception("o arquivo publicado é o launcher " + vNovo);
+                if (File.Exists(antigo)) File.Delete(antigo);
+                File.Move(eu, antigo);
+                try { File.Move(novo, eu); } catch { File.Move(antigo, eu); throw; }
+                Musica.Parar();
+                Process.Start(new ProcessStartInfo(eu, "--atualizado") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(eu) });
+                Close();
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(novo)) File.Delete(novo); } catch { }
+                return false;
+            }
+        }
+
+        /// <summary>Apaga o .exe antigo que ficou da troca (o processo velho pode levar um instante para fechar).</summary>
+        static void ApagarLauncherAntigo()
+        {
+            string antigo = Application.ExecutablePath + ".antigo";
+            if (!File.Exists(antigo)) return;
+            Task.Run(async () => { for (int i = 0; i < 20 && File.Exists(antigo); i++) { try { File.Delete(antigo); } catch { await Task.Delay(500); } } });
         }
 
         static string Curto(Exception ex) => ex is WebException w && w.Response is HttpWebResponse r ? "(" + (int)r.StatusCode + " " + r.StatusDescription + ")" : "(" + ex.Message + ")";
