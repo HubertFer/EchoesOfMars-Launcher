@@ -209,6 +209,14 @@ namespace EchoesOfMarsLauncher
         public static void Ajustar(int v)
         {
             Volume = Math.Max(0, Math.Min(1000, v));
+            if (Volume > 0)
+            {
+                // 13/12: religar a música não tocava nada; garante o aparelho aberto e tocando antes de subir o volume
+                if (!_aberta) { Tocar(); Volume = Math.Max(0, Math.Min(1000, v)); }
+                var modo = new StringBuilder(32);
+                if (_aberta && mciSendString("status eom mode", modo, modo.Capacity, IntPtr.Zero) == 0 && modo.ToString() != "playing")
+                    mciSendString("play eom repeat", null, 0, IntPtr.Zero);
+            }
             if (_aberta) mciSendString("setaudio eom volume to " + Volume, null, 0, IntPtr.Zero);
         }
         public static void Parar() { if (_aberta) { mciSendString("close eom", null, 0, IntPtr.Zero); _aberta = false; } }
@@ -380,6 +388,7 @@ namespace EchoesOfMarsLauncher
         enum Acao { Nenhuma, Jogar, Atualizar, Instalar, Tentar }
         Acao _acao;
         bool _ocupado;
+        bool _musicaPedida; // 13/12: o jogador ligou a música durante o download: ela toca mesmo baixando
 
         readonly string _arquivoTeste;
         const int VolumeMusica = 420;
@@ -485,6 +494,7 @@ namespace EchoesOfMarsLauncher
         void AlternarSom()
         {
             Preferencia.Mudo = !Preferencia.Mudo;
+            _musicaPedida = !Preferencia.Mudo && _ocupado;
             Volume(VolumeAgora());
             AtualizarIconeSom();
         }
@@ -495,7 +505,7 @@ namespace EchoesOfMarsLauncher
         }
 
         /// <summary>Volume certo agora: mudo, ou baixando/instalando (a música some sozinha), ou o normal.</summary>
-        int VolumeAgora() => Preferencia.Mudo || _ocupado ? 0 : VolumeMusica;
+        int VolumeAgora() => Preferencia.Mudo || (_ocupado && !_musicaPedida) ? 0 : VolumeMusica;
 
         Bitmap _capaGrande, _sombras; // feitos uma vez: a capa 6 % maior (para deslizar) e as sombras por cima
 
@@ -578,6 +588,15 @@ namespace EchoesOfMarsLauncher
             if (_principal.Visible) _principal.Focus();
         }
 
+        static string Velocidade(double bps) => bps >= 1 << 20 ? (bps / (1 << 20)).ToString("0.0") + " MB/s" : (bps / 1024).ToString("0") + " KB/s";
+        static string Tempo(double seg)
+        {
+            if (double.IsNaN(seg) || double.IsInfinity(seg) || seg < 0) return "...";
+            var t = TimeSpan.FromSeconds(Math.Ceiling(seg));
+            if (t.TotalHours >= 1) return (int)t.TotalHours + " h " + t.Minutes + " min";
+            if (t.TotalMinutes >= 1) return t.Minutes + " min " + t.Seconds.ToString("00") + " s";
+            return t.Seconds + " s";
+        }
         static string Mb(long bytes) => bytes >= 1L << 30 ? (bytes / (double)(1L << 30)).ToString("0.0") + " GB" : (bytes / (double)(1L << 20)).ToString("0") + " MB";
 
         Asset AssetDe(string nome) => (_releases ?? new Release[0]).Where(r => r.Assets != null).SelectMany(r => r.Assets)
@@ -715,6 +734,10 @@ namespace EchoesOfMarsLauncher
             try
             {
                 long feito = 0;
+                // 13/12: velocidade e tempo restante (média suavizada, só dos bytes baixados nesta sessão)
+                var relogio = Stopwatch.StartNew();
+                long sessaoBase = 0, ultimosBytes = 0;
+                double ultimoT = 0, velocidade = 0;
                 foreach (var a in arquivos)
                 {
                     string destino = Path.Combine(pasta, a.Nome);
@@ -722,13 +745,23 @@ namespace EchoesOfMarsLauncher
                     string parcial = destino + ".baixando";
                     using (var wc = NovoCliente())
                     {
-                        long base0 = feito;
+                        long base0 = feito, sessao0 = sessaoBase;
                         wc.DownloadProgressChanged += (s, e) =>
                         {
                             long agora = base0 + e.BytesReceived;
+                            long sessao = sessao0 + e.BytesReceived;
+                            double t = relogio.Elapsed.TotalSeconds;
+                            if (t - ultimoT >= 1.0)
+                            {
+                                double inst = (sessao - ultimosBytes) / (t - ultimoT);
+                                velocidade = velocidade <= 0 ? inst : velocidade * 0.85 + inst * 0.15;
+                                ultimoT = t; ultimosBytes = sessao;
+                            }
                             _barra.Value = (int)Math.Min(1000, agora * 1000 / Math.Max(1, total));
                             _estado.Text = "Baixando " + _manif.Versao + "...";
-                            _detalhe.Text = Mb(agora) + " de " + Mb(total) + " · " + a.Nome;
+                            _detalhe.Text = Mb(agora) + " de " + Mb(total) + " · " + (velocidade > 0
+                                ? Velocidade(velocidade) + " · faltam " + Tempo((total - agora) / velocidade)
+                                : "calculando o tempo...");
                         };
                         await wc.DownloadFileTaskAsync(new Uri(a.Url), parcial);
                     }
@@ -736,6 +769,7 @@ namespace EchoesOfMarsLauncher
                     if (File.Exists(destino)) File.Delete(destino);
                     File.Move(parcial, destino);
                     feito += a.Tamanho;
+                    sessaoBase += a.Tamanho;
                 }
 
                 _barra.Style = ProgressBarStyle.Marquee;
@@ -758,7 +792,7 @@ namespace EchoesOfMarsLauncher
                 if (codigo != 0 || _inst.Versao == null || (alvo != null && _inst.Versao < alvo))
                     throw new Exception("o instalador terminou com o código " + codigo + (_inst.Versao != null ? " (instalado: " + _inst.Versao + ")" : ""));
                 try { Directory.Delete(pasta, true); } catch { }
-                _ocupado = false;
+                _ocupado = false; _musicaPedida = false;
                 _barra.Visible = false;
                 _sair.Enabled = true;
                 Volume(VolumeAgora());
@@ -768,12 +802,12 @@ namespace EchoesOfMarsLauncher
             }
             catch (System.ComponentModel.Win32Exception) // permissão negada no UAC
             {
-                _ocupado = false; _barra.Visible = false; _sair.Enabled = true; Volume(VolumeAgora());
+                _ocupado = false; _musicaPedida = false; _barra.Visible = false; _sair.Enabled = true; Volume(VolumeAgora());
                 Mostrar("A instalação precisa da permissão do Windows", "Os arquivos já baixados ficam guardados; é só tentar de novo.", Acao.Atualizar, "TENTAR DE NOVO");
             }
             catch (Exception ex)
             {
-                _ocupado = false; _barra.Visible = false; _sair.Enabled = true; Volume(VolumeAgora());
+                _ocupado = false; _musicaPedida = false; _barra.Visible = false; _sair.Enabled = true; Volume(VolumeAgora());
                 Mostrar("A atualização não terminou", Curto(ex) + " Os arquivos baixados ficam guardados.", _inst.Existe ? Acao.Atualizar : Acao.Instalar, "TENTAR DE NOVO");
             }
         }
