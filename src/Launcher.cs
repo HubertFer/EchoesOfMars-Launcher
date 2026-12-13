@@ -77,6 +77,11 @@ namespace EchoesOfMarsLauncher
         // 13/12: o "patch" deste release é só o launcher novo (ponte para o 1.0.2, que não se atualiza sozinho); do 1.0.4
         // em diante ele é ignorado como patch do jogo
         [DataMember(Name = "so_launcher")] public bool SoLauncher;
+        // 13/12 (1.0.5): com a ponte no "patch", o patch do jogo vem aqui (o 1.0.2 não lê estes campos)
+        [DataMember(Name = "patch_jogo")] public string PatchJogo;
+        [DataMember(Name = "patch_jogo_de")] public string[] PatchJogoDe;
+        public string PatchDoJogo => SoLauncher ? PatchJogo : Patch;
+        public string[] PatchDoJogoDe => (SoLauncher ? PatchJogoDe : PatchDe) ?? new string[0];
         [DataMember(Name = "notas")] public string Notas;
     }
 
@@ -649,8 +654,8 @@ namespace EchoesOfMarsLauncher
                 Mostrar("Pronto para jogar", "Versão " + _inst.Versao + "  ·  " + (_manif.Notas ?? ""), Acao.Jogar, "JOGAR");
                 return;
             }
-            var patch = string.IsNullOrEmpty(_manif.Patch) || _manif.SoLauncher ? null : AssetDe(_manif.Patch);
-            bool patchServe = patch != null && _inst.Existe && _inst.Versao != null && (_manif.PatchDe ?? new string[0]).Contains(_inst.Versao.ToString());
+            var patch = string.IsNullOrEmpty(_manif.PatchDoJogo) ? null : AssetDe(_manif.PatchDoJogo);
+            bool patchServe = patch != null && _inst.Existe && _inst.Versao != null && _manif.PatchDoJogoDe.Contains(_inst.Versao.ToString());
             if (patchServe)
             {
                 Mostrar("Atualização " + _manif.Versao + " disponível", "Instalado: " + _inst.Versao + " · download " + Mb(patch.Tamanho) + ". " + (_manif.Notas ?? ""), Acao.Atualizar, "ATUALIZAR");
@@ -842,8 +847,8 @@ namespace EchoesOfMarsLauncher
                 Mostrar("Feche o jogo antes de atualizar", "O Echoes of Mars está aberto.", Acao.Atualizar, "TENTAR DE NOVO");
                 return;
             }
-            var patch = string.IsNullOrEmpty(_manif.Patch) || _manif.SoLauncher ? null : AssetDe(_manif.Patch);
-            bool usarPatch = patch != null && _inst.Existe && _inst.Versao != null && (_manif.PatchDe ?? new string[0]).Contains(_inst.Versao.ToString());
+            var patch = string.IsNullOrEmpty(_manif.PatchDoJogo) ? null : AssetDe(_manif.PatchDoJogo);
+            bool usarPatch = patch != null && _inst.Existe && _inst.Versao != null && _manif.PatchDoJogoDe.Contains(_inst.Versao.ToString());
             var arquivos = usarPatch ? new[] { patch } : (_manif.Completo ?? new string[0]).Select(AssetDe).Where(a => a != null).ToArray();
             string pasta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EchoesOfMars", "Atualizacoes", _manif.Versao);
             long total = arquivos.Sum(a => a.Tamanho);
