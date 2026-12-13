@@ -33,6 +33,8 @@ namespace EchoesOfMarsLauncher
             Application.SetCompatibleTextRenderingDefault(false);
             // --teste <arquivo>: verifica sem mostrar a janela e grava a decisão (testes do criador; não baixa nada)
             var args = Environment.GetCommandLineArgs();
+            int t = Array.IndexOf(args, "--trocar");
+            if (t > 0 && t + 2 < args.Length) { Janela.TrocarLauncherProtegido(args[t + 1], args[t + 2]); return; }
             int i = Array.IndexOf(args, "--teste");
             Application.Run(new Janela(i > 0 && i + 1 < args.Length ? args[i + 1] : null));
         }
@@ -669,6 +671,7 @@ namespace EchoesOfMarsLauncher
             var a = _release?.Assets?.FirstOrDefault(x => string.Equals(x.Nome, "EchoesOfMarsLauncher.exe", StringComparison.OrdinalIgnoreCase));
             if (a == null) return false;
             string eu = Application.ExecutablePath, novo = eu + ".novo", antigo = eu + ".antigo";
+            if (!PastaGravavel(Path.GetDirectoryName(eu))) return await AtualizarLauncherComPermissao(a, nova, eu);
             try
             {
                 Mostrar("Atualizando o launcher para " + nova.ToString(3) + "...", "Só um instante.", Acao.Nenhuma, null);
@@ -690,6 +693,47 @@ namespace EchoesOfMarsLauncher
                 try { if (File.Exists(novo)) File.Delete(novo); } catch { }
                 return false;
             }
+        }
+
+        static bool PastaGravavel(string pasta)
+        {
+            try { string f = Path.Combine(pasta, ".eom_escrita"); File.WriteAllText(f, ""); File.Delete(f); return true; }
+            catch { return false; }
+        }
+
+        /// <summary>13/12: launcher numa pasta protegida (Arquivos de Programas etc.): baixa o novo para a pasta temporária e
+        /// abre ele com a permissão do Windows (UAC) para trocar o arquivo; recusou a permissão → fica o aviso.</summary>
+        async Task<bool> AtualizarLauncherComPermissao(Asset a, Version nova, string eu)
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "EchoesOfMarsLauncher");
+            string novo = Path.Combine(tmp, "EchoesOfMarsLauncher_novo.exe");
+            try
+            {
+                Mostrar("Atualizando o launcher para " + nova.ToString(3) + "...", "O Windows vai pedir permissão.", Acao.Nenhuma, null);
+                Directory.CreateDirectory(tmp);
+                if (File.Exists(novo)) File.Delete(novo);
+                using (var wc = NovoCliente()) await wc.DownloadFileTaskAsync(new Uri(a.Url), novo);
+                if (a.Tamanho > 0 && new FileInfo(novo).Length != a.Tamanho) throw new Exception("download incompleto");
+                if (AssemblyName.GetAssemblyName(novo).Version <= Config.VersaoLauncher) throw new Exception("versão antiga publicada");
+                Process.Start(new ProcessStartInfo(novo, "--trocar \"" + eu + "\" " + Process.GetCurrentProcess().Id) { UseShellExecute = true, Verb = "runas" });
+                Musica.Parar();
+                Close();
+                return true;
+            }
+            catch { return false; } // permissão recusada ou download falhou: segue com o launcher atual
+        }
+
+        /// <summary>Roda na cópia nova, com permissão: espera o launcher velho fechar, copia a si mesma por cima dele e
+        /// reabre o launcher pelo Explorer (sem a permissão de administrador, para o jogo não abrir elevado).</summary>
+        public static void TrocarLauncherProtegido(string destino, string pid)
+        {
+            try { if (int.TryParse(pid, out var id)) Process.GetProcessById(id).WaitForExit(15000); } catch { }
+            for (int i = 0; i < 20; i++)
+            {
+                try { File.Copy(Application.ExecutablePath, destino, true); break; }
+                catch { System.Threading.Thread.Sleep(500); }
+            }
+            try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + destino + "\"") { UseShellExecute = true }); } catch { }
         }
 
         /// <summary>Apaga o .exe antigo que ficou da troca (o processo velho pode levar um instante para fechar).</summary>
