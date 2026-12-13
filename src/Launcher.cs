@@ -33,6 +33,9 @@ namespace EchoesOfMarsLauncher
             Application.SetCompatibleTextRenderingDefault(false);
             // --teste <arquivo>: verifica sem mostrar a janela e grava a decisão (testes do criador; não baixa nada)
             var args = Environment.GetCommandLineArgs();
+            // 13/12: o launcher 1.0.2 roda o "patch" com os argumentos do Inno Setup; aqui o patch é este launcher, que se
+            // instala no lugar do antigo, fecha o antigo e abre a si mesmo
+            if (args.Any(a => string.Equals(a, "/VERYSILENT", StringComparison.OrdinalIgnoreCase))) { Janela.InstalarComoPatch(); return; }
             int t = Array.IndexOf(args, "--trocar");
             if (t > 0 && t + 2 < args.Length) { Janela.TrocarLauncherProtegido(args[t + 1], args[t + 2]); return; }
             int i = Array.IndexOf(args, "--teste");
@@ -71,6 +74,9 @@ namespace EchoesOfMarsLauncher
         [DataMember(Name = "patch")] public string Patch;           // instalador do patch (vazio = não há)
         [DataMember(Name = "patch_de")] public string[] PatchDe;    // versões instaladas às quais o patch se aplica
         [DataMember(Name = "launcher")] public string Launcher;     // versão do launcher publicada com este release
+        // 13/12: o "patch" deste release é só o launcher novo (ponte para o 1.0.2, que não se atualiza sozinho); do 1.0.4
+        // em diante ele é ignorado como patch do jogo
+        [DataMember(Name = "so_launcher")] public bool SoLauncher;
         [DataMember(Name = "notas")] public string Notas;
     }
 
@@ -643,7 +649,7 @@ namespace EchoesOfMarsLauncher
                 Mostrar("Pronto para jogar", "Versão " + _inst.Versao + "  ·  " + (_manif.Notas ?? ""), Acao.Jogar, "JOGAR");
                 return;
             }
-            var patch = string.IsNullOrEmpty(_manif.Patch) ? null : AssetDe(_manif.Patch);
+            var patch = string.IsNullOrEmpty(_manif.Patch) || _manif.SoLauncher ? null : AssetDe(_manif.Patch);
             bool patchServe = patch != null && _inst.Existe && _inst.Versao != null && (_manif.PatchDe ?? new string[0]).Contains(_inst.Versao.ToString());
             if (patchServe)
             {
@@ -723,6 +729,42 @@ namespace EchoesOfMarsLauncher
             catch { return false; } // permissão recusada ou download falhou: segue com o launcher atual
         }
 
+        /// <summary>13/12: ponte para o launcher 1.0.2 (que só sabe atualizar o jogo). Ele baixa este .exe como "patch" e o roda
+        /// com /VERYSILENT (com permissão do Windows se a instalação for de administrador). Aqui: fecha os launchers abertos
+        /// (a cópia temporária do 1.0.2 espera este processo), copia este .exe para a pasta do jogo e abre o launcher novo
+        /// pelo Explorer, sem elevação. A partir dele o resto é normal (o patch so_launcher é ignorado).</summary>
+        public static void InstalarComoPatch()
+        {
+            var inst = Instalacao.Ler();
+            if (inst.Pasta == null) return;
+            string destino = Path.Combine(inst.Pasta, "EchoesOfMarsLauncher.exe");
+            // fecha só o launcher que espera este processo: a cópia temporária do 1.0.2 (ou ele mesmo, na pasta do jogo)
+            string copiaTemp = Path.Combine(Path.GetTempPath(), "EchoesOfMarsLauncher", "EchoesOfMarsLauncher.exe");
+            foreach (var p in Process.GetProcessesByName("EchoesOfMarsLauncher"))
+            {
+                try
+                {
+                    string caminho = p.MainModule.FileName;
+                    if (string.Equals(caminho, copiaTemp, StringComparison.OrdinalIgnoreCase) || string.Equals(caminho, destino, StringComparison.OrdinalIgnoreCase))
+                    { p.Kill(); p.WaitForExit(5000); }
+                }
+                catch { }
+            }
+            string antigo = destino + ".antigo";
+            for (int i = 0; i < 20; i++)
+            {
+                try
+                {
+                    if (File.Exists(antigo)) File.Delete(antigo);
+                    if (File.Exists(destino)) File.Move(destino, antigo); // o Windows deixa renomear mesmo se ainda estiver aberto
+                    File.Copy(Application.ExecutablePath, destino, true);
+                    break;
+                }
+                catch { if (!File.Exists(destino) && File.Exists(antigo)) { try { File.Move(antigo, destino); } catch { } } System.Threading.Thread.Sleep(500); }
+            }
+            try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + destino + "\"") { UseShellExecute = true }); } catch { }
+        }
+
         /// <summary>Roda na cópia nova, com permissão: espera o launcher velho fechar, copia a si mesma por cima dele e
         /// reabre o launcher pelo Explorer (sem a permissão de administrador, para o jogo não abrir elevado).</summary>
         public static void TrocarLauncherProtegido(string destino, string pid)
@@ -800,7 +842,7 @@ namespace EchoesOfMarsLauncher
                 Mostrar("Feche o jogo antes de atualizar", "O Echoes of Mars está aberto.", Acao.Atualizar, "TENTAR DE NOVO");
                 return;
             }
-            var patch = string.IsNullOrEmpty(_manif.Patch) ? null : AssetDe(_manif.Patch);
+            var patch = string.IsNullOrEmpty(_manif.Patch) || _manif.SoLauncher ? null : AssetDe(_manif.Patch);
             bool usarPatch = patch != null && _inst.Existe && _inst.Versao != null && (_manif.PatchDe ?? new string[0]).Contains(_inst.Versao.ToString());
             var arquivos = usarPatch ? new[] { patch } : (_manif.Completo ?? new string[0]).Select(AssetDe).Where(a => a != null).ToArray();
             string pasta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EchoesOfMars", "Atualizacoes", _manif.Versao);
